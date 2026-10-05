@@ -98,9 +98,9 @@ Discord.
 **On your desktop**
 
 - Mini player and fullscreen theater mode
-- Tray icon, optional start on login
+- Tray icon, optional start on login (on macOS the menu bar icon can be hidden entirely)
 - Media keys and now playing on every OS
-- `Ctrl+K` to search, `Ctrl+H` for every shortcut
+- `Ctrl+K` to search, `Ctrl+H` for every shortcut, and rebinding them
 - Self-updating builds
 
 </td>

@@ -479,6 +479,10 @@
 	const updateBannerOn = $derived(settings.update_banner !== 'false');
 	const betaOn = $derived(settings.update_channel === 'beta');
 	const trayOn = $derived(settings.close_to_tray !== 'false');
+	// macOS only: the menu bar icon is redundant next to the Dock, and hiding it also changes what
+	// ✕ does (Rust drops `AVAILABLE`, so closing quits instead of hiding into a tray that isn't
+	// there). Off by default.
+	const hideTrayOn = $derived(settings.hide_tray === 'true');
 	const trackNotificationsOn = $derived(settings.track_notifications === 'true');
 	const trackNotificationsFocusedOn = $derived(settings.track_notifications_focused === 'true');
 	const playOnStartOn = $derived(settings.play_on_start === 'true');
@@ -518,6 +522,7 @@
 	const unavailable = $derived(
 		new Set<string>([
 			...(IS_MAC ? ['settings.playback.auto_pause_other_audio'] : []),
+			...(IS_MAC ? [] : ['settings.general.hide_tray']),
 			...(systemTitlebarFixed ? ['settings.general.system_titlebar'] : []),
 			...(betaAvailable ? [] : ['settings.about.beta']),
 			...(nativeRow ? [] : ['try_native.title']),
@@ -702,6 +707,11 @@
 	async function setTray(on: boolean) {
 		settings.close_to_tray = on ? 'true' : 'false';
 		await api.setSetting('close_to_tray', settings.close_to_tray);
+	}
+
+	async function setHideTray(on: boolean) {
+		settings.hide_tray = on ? 'true' : 'false';
+		await api.setSetting('hide_tray', settings.hide_tray);
 	}
 
 	async function setTrackNotifications(on: boolean) {
@@ -1027,11 +1037,20 @@
 						<section class={GROUP}>
 							<h3 class={LABEL}>{t('settings.sections.system')}</h3>
 							<div data-settings-card class={CARD}>
-								{@render row({
-									title: t('settings.general.close_to_tray'),
-									desc: t('settings.general.close_to_tray_hint'),
-									control: traySwitch
-								})}
+								{#if !hideTrayOn}
+									{@render row({
+										title: t('settings.general.close_to_tray'),
+										desc: t('settings.general.close_to_tray_hint'),
+										control: traySwitch
+									})}
+								{/if}
+								{#if IS_MAC}
+									{@render row({
+										title: t('settings.general.hide_tray'),
+										desc: t('settings.general.hide_tray_hint'),
+										control: hideTraySwitch
+									})}
+								{/if}
 								{@render row({
 									title: t('settings.general.track_notifications'),
 									desc: t('settings.general.track_notifications_hint'),
@@ -1531,6 +1550,7 @@
 
 {#snippet historySwitch()}<Switch checked={historyOn} onCheckedChange={setHistory} />{/snippet}
 {#snippet traySwitch()}<Switch checked={trayOn} onCheckedChange={setTray} />{/snippet}
+{#snippet hideTraySwitch()}<Switch checked={hideTrayOn} onCheckedChange={setHideTray} />{/snippet}
 {#snippet trackNotificationsSwitch()}<Switch
 		checked={trackNotificationsOn}
 		onCheckedChange={setTrackNotifications}
