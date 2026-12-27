@@ -11,6 +11,11 @@ workflows:
     max_build_duration: 60
 
     environment:
+      # Pinned: the macOS version is whatever the chosen Xcode ships on (16.4 -> macOS 15.5). On the
+      # default (latest, macOS 27) `brew install mpv` pours bottles built for macOS 27, so the bundled
+      # dylibs carry `minos 27.x` and dyld refuses them on any Mac still on macOS 26 or older. A
+      # target-Mac floor, same reason macos-release.yml pins macos-15 instead of macos-latest.
+      xcode: 16.4
       node: latest
       vars:
         LIBRARY_PATH: /opt/homebrew/lib
