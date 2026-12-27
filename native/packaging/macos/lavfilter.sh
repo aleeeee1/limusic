@@ -14,8 +14,19 @@ set -euo pipefail
 [ $# = 1 ] || { echo "usage: $0 <prefix>" >&2; exit 2; }
 PREFIX="$1"
 BREW="$(brew --prefix)"
-NEW="$PREFIX/lib/libavfilter.12.dylib"
-BOTTLED="$BREW/opt/ffmpeg/lib/libavfilter.12.dylib"
+# The library names carry FFmpeg's ABI major (libavfilter.12 in 9.x, .11 in 8.x, libavdevice.63 ...):
+# read them from the bottle being rebuilt against instead of pinning one, so a runner whose Homebrew
+# FFmpeg is an older major does not look for a library this FFmpeg never builds.
+bottle_lib() {
+  { ls "$BREW/opt/ffmpeg/lib/$1".[0-9]*.dylib 2>/dev/null || true; } |
+    grep -E "/$1\.[0-9]+\.dylib$" | head -1 || true
+}
+LAVFILTER_NAME="$(bottle_lib libavfilter)"
+[ -n "$LAVFILTER_NAME" ] \
+  || { echo "::error::Homebrew's ffmpeg ships no libavfilter in $BREW/opt/ffmpeg/lib"; exit 1; }
+LAVFILTER_NAME="${LAVFILTER_NAME##*/}"
+NEW="$PREFIX/lib/$LAVFILTER_NAME"
+BOTTLED="$BREW/opt/ffmpeg/lib/$LAVFILTER_NAME"
 
 if [ -f "$NEW" ]; then
   echo "libavfilter with rubberband: cached at $NEW"
@@ -70,10 +81,10 @@ for lib in libavutil libavcodec libavformat libswresample libswscale; do
   }
   install_name_tool -change "$built" "$BREW/opt/ffmpeg/lib/$(basename "$built")" "$NEW"
 done
-for ref in "$BREW/opt/mpv/lib/libmpv.2.dylib" "$BREW/opt/ffmpeg/lib/libavdevice.63.dylib"; do
+for ref in "$BREW/opt/mpv/lib/libmpv.2.dylib" "$(bottle_lib libavdevice)"; do
   [ -f "$ref" ] || { echo "::error::no such library to repoint: $ref"; exit 1; }
   chmod u+w "$ref"
-  otool -L "$ref" | awk 'NR > 1 {print $1}' | grep -E 'libavfilter\.12\.dylib$' | while read -r dep; do
+  otool -L "$ref" | awk 'NR > 1 {print $1}' | grep -E 'libavfilter\.[0-9]+\.dylib$' | while read -r dep; do
     echo "${ref##*/}: $dep -> $NEW"
     install_name_tool -change "$dep" "$NEW" "$ref"
   done

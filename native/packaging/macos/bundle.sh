@@ -42,7 +42,7 @@ dylibbundler -cd -of -b \
 echo "bundled $(ls "$APP/Contents/Frameworks" | wc -l | tr -d ' ') libraries"
 
 # #944: the libavfilter that loads must be the rebuilt one, with every filter Reverb uses.
-set -- "$APP"/Contents/Frameworks/libavfilter.12*.dylib
+set -- "$APP"/Contents/Frameworks/libavfilter.[0-9]*.dylib
 [ "$#" = 1 ] || { echo "::error::expected one bundled libavfilter, found $#: $*"; exit 1; }
 LAVFILTER="$1"
 cat > "$work/lavfi-probe.c" <<'C'
