@@ -56,7 +56,7 @@ pub fn webkit_storage(file: &Path, keys: &[&str]) -> rusqlite::Result<BTreeMap<S
 /// `queue_position`) never cross into the webview: they'd otherwise ship the login credential to
 /// the renderer on every open, and the webview can't overwrite them either. Every one of them but
 /// those in `CONNECTION_KEYS` and `LOCAL_ONLY_KEYS` is a preference a backup carries.
-pub const UI_SETTINGS: [&str; 34] = [
+pub const UI_SETTINGS: [&str; 35] = [
     "volume",
     "proxy",
     "quality",
@@ -66,6 +66,7 @@ pub const UI_SETTINGS: [&str; 34] = [
     "discord_rpc",
     "discord_rpc_config",
     "close_to_tray",
+    "hide_tray",
     "track_notifications",
     "track_notifications_focused",
     "play_on_start",
@@ -97,7 +98,7 @@ pub const UI_SETTINGS: [&str; 34] = [
 /// carried as `SettingsPart::native`. An allow list like the rest, so a row it adds later is
 /// neither carried nor deleted until it is named here; `native/` has a test that fails on any
 /// `native_` key named in neither this list nor `NATIVE_INTERNAL_KEYS`.
-pub const NATIVE_KEYS: [&str; 75] = [
+pub const NATIVE_KEYS: [&str; 76] = [
     "native_ai_filter",
     "native_ai_marked",
     "native_ai_allowed",
@@ -164,6 +165,7 @@ pub const NATIVE_KEYS: [&str; 75] = [
     "native_library_sort_uploads",
     "native_mini_position",
     "native_hotkeys",
+    "native_keybinds",
     "native_hotkey_osd",
     "native_zoom",
     "native_home",

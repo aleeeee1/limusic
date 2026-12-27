@@ -36,6 +36,7 @@ mod hotkeys;
 mod hover;
 mod import;
 mod karaoke;
+mod keybinds;
 mod keys;
 mod library;
 mod linked;
@@ -183,6 +184,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     shortcuts::init(&state, cx);
     folders::init(&state, cx);
     hotkeys::init(&state, cx);
+    keybinds::init(&state, cx);
     zoom::init(cx);
 
     let models = Models {

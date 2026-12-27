@@ -36,6 +36,17 @@ impl Settings {
                     .control(self.flag("close_to_tray", true, cx, |_, _, _| {})),
             );
         }
+        // macOS only: the menu bar icon sits next to the Dock's, and some users would rather not
+        // have it. Hidden, the Dock still holds the window, so ✕ keeps its meaning.
+        if cfg!(target_os = "macos") {
+            system.push(
+                Row::new("settings.general.hide_tray")
+                    .hint("settings.general.hide_tray_hint")
+                    .control(self.flag("hide_tray", false, cx, |_, on, _| {
+                        crate::tray::set_visible(!on);
+                    })),
+            );
+        }
         system.push(
             Row::new("settings.general.play_on_start")
                 .hint("settings.general.play_on_start_hint")

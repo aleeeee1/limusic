@@ -44,7 +44,7 @@ pub fn relabel() {
     imp::refresh();
 }
 
-pub use imp::{init, redraw, sync};
+pub use imp::{init, redraw, set_visible, sync};
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -181,6 +181,13 @@ mod imp {
 
     /// Only the main-thread backend asks for this (`Msg::TrayMenu`).
     pub fn sync() {}
+
+    /// Not offered on Linux (the row is macOS-only): the StatusNotifierItem has no cheap hide, and
+    /// hiding it would strand close-to-tray with nothing to come back from. There is no icon to
+    /// have reached, so this says so.
+    pub fn set_visible(_visible: bool) -> bool {
+        false
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -352,5 +359,15 @@ mod imp {
                 tracing::warn!("tray: the icon could not be changed: {e}");
             }
         });
+    }
+
+    /// On the main thread: show or hide the icon, reporting whether the call reached one (`init`
+    /// can have failed, leaving none). Settings ▸ General hides the menu bar icon on macOS; the
+    /// Dock still holds the window, so hiding it takes nothing away there.
+    pub fn set_visible(visible: bool) -> bool {
+        LIVE.with_borrow(|live| match live {
+            Some(live) => live.tray.set_visible(visible).is_ok(),
+            None => false,
+        })
     }
 }

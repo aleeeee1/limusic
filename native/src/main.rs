@@ -215,6 +215,12 @@ fn main() {
         // Inside the running app: Windows and macOS make the icon on the main thread, whose event
         // loop must already be turning.
         tray::init(state.clone(), tx.clone());
+        // Settings ▸ General ▸ Hide menu bar icon (macOS only): the icon was made just above, so a
+        // saved "true" hides it right away and the switch needs no restart.
+        #[cfg(target_os = "macos")]
+        if state.db.get_setting("hide_tray").as_deref() == Some("true") {
+            tray::set_visible(false);
+        }
         #[cfg(windows)]
         let st = state.clone();
         let shown = ui::open(state, rx, cx);

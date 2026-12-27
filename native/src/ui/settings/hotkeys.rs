@@ -272,7 +272,7 @@ impl Settings {
             None => {}
         }
         if let Some(c) = combo.as_deref().filter(|_| !recording) {
-            if let Some(name) = keys::in_app(c) {
+            if let Some(name) = keys::in_app(c, cx) {
                 lines.push((tf("settings.hotkeys.app_clash", &[("action", &name)]), muted));
             }
             if cfg!(windows) && altgr_letter(c) {

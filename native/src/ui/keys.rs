@@ -1,4 +1,5 @@
-//! App-wide keyboard shortcuts (`shortcuts.ts`) and the list of them (`KeyboardShortcuts.svelte`).
+//! App-wide keyboard shortcuts (`shortcuts.ts`) and the list of them (`KeyboardShortcuts.svelte`),
+//! made editable by the fork: what Settings > the shortcuts list shows is what fires.
 //!
 //! One keystroke interceptor, ahead of every focused control: the web's #551 is why. A kit button
 //! keeps focus after a click and takes Space itself, so Space would press the last button clicked
@@ -9,19 +10,19 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Bounds, Entity, FontWeight, Keystroke, Pixels,
-    SharedString, WeakEntity, Window,
+    div, prelude::*, px, AnyElement, App, Bounds, Context, Entity, FontWeight, Keystroke, Pixels,
+    SharedString, Subscription, WeakEntity, Window,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use limusic_core::rt;
 use limusic_core::state::AppState;
 
+use super::keybinds::{self, Action, Group};
 use super::nav::Page;
 use super::{bar, engine, motion, rating, widgets::icon, Shell};
 use crate::i18n::{t, tf};
 use crate::theme;
 
-const MAC: bool = cfg!(target_os = "macos");
 /// Seconds per ← / → press, the same jump as the global seek hotkeys.
 pub(super) const SEEK_SECS: f64 = 10.;
 /// Percent per press, a notch of the wheel over the volume.
@@ -35,19 +36,6 @@ const ALL_PAGES: f32 = 1e4;
 thread_local! {
     /// The page's box in the shell's last frame: Page Up and Page Down scroll at its middle.
     pub(super) static PAGE: Cell<Bounds<Pixels>> = Cell::new(Bounds::default());
-}
-
-/// How this machine writes the modifier the shortcuts hang off.
-const MOD: &str = if MAC { "⌘" } else { "Ctrl+" };
-/// macOS keeps ⌘H for "hide the window", so the list answers to ⌘/ there.
-const HELP_KEY: &str = if MAC { "/" } else { "h" };
-/// macOS keeps ⌘M for "minimize", so mute asks for ⇧ on top there.
-const MUTE_COMBO: &str = if MAC { "⌘⇧M" } else { "Ctrl+M" };
-/// Shift after the modifier, as each platform writes it.
-const SHIFT: &str = if MAC { "⇧" } else { "Shift+" };
-
-fn help_combo() -> String {
-    format!("{MOD}{}", HELP_KEY.to_uppercase())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,62 +65,80 @@ enum Shortcut {
     Page(f32),
 }
 
-/// What `k` means. `typing`: a text field has focus. `owned`: a focused control binds the key.
-/// `playing`: a song is loaded (the arrows scroll and Ctrl+E/L do nothing without one).
-fn shortcut(k: &Keystroke, typing: bool, owned: bool, playing: bool) -> Option<Shortcut> {
-    use Shortcut::*;
-    let m = &k.modifiers;
-    let key = k.key.as_str();
+impl Action {
+    /// What the dispatcher runs for the action.
+    fn shortcut(self) -> Shortcut {
+        use Shortcut as S;
+        match self {
+            Action::PlayPause => S::PlayPause,
+            Action::Next => S::Next,
+            Action::Prev => S::Prev,
+            Action::SeekBack => S::Seek(-SEEK_SECS),
+            Action::SeekForward => S::Seek(SEEK_SECS),
+            Action::Shuffle => S::Shuffle,
+            Action::Repeat => S::Repeat,
+            Action::Like => S::Like,
+            Action::Mute => S::Mute,
+            Action::VolumeUp => S::Volume(VOLUME_STEP),
+            Action::VolumeDown => S::Volume(-VOLUME_STEP),
+            Action::Refresh => S::Refresh,
+            Action::Search => S::Palette,
+            Action::NowPlaying => S::PlayerView,
+            Action::Sidebar => S::Sidebar,
+            Action::FindLibrary => S::FindLibrary,
+            Action::ZoomIn => S::Zoom(1),
+            Action::ZoomOut => S::Zoom(-1),
+            Action::ZoomReset => S::ZoomReset,
+            Action::QuitApp => S::Quit,
+            Action::ShowList => S::List,
+        }
+    }
+}
+
+/// The action a keystroke fires, if any: the combo it spells is bound, and what has focus lets it
+/// through. `typing`: a text field has focus. `owned`: a focused control binds the key. `playing`:
+/// a song is loaded (the arrows scroll, Ctrl+E and Ctrl+L do nothing, without one).
+fn action_of(
+    k: &Keystroke,
+    typing: bool,
+    owned: bool,
+    playing: bool,
+    kb: &keybinds::Keybinds,
+) -> Option<Action> {
     if owned {
         return None;
     }
-    // From a text field too, as a browser's F5.
-    if key == "f5" && !m.modified() {
-        return Some(Refresh);
-    }
-    let cmd = if MAC { m.platform } else { m.control };
-    if !cmd {
-        if typing || m.modified() {
-            return None;
-        }
-        return match key {
-            "space" | ";" => Some(PlayPause),
-            "left" if playing => Some(Seek(-SEEK_SECS)),
-            "right" if playing => Some(Seek(SEEK_SECS)),
-            "up" if playing => Some(Volume(VOLUME_STEP)),
-            "down" if playing => Some(Volume(-VOLUME_STEP)),
-            "pageup" => Some(Page(1.)),
-            "pagedown" => Some(Page(-1.)),
-            "home" => Some(Page(ALL_PAGES)),
-            "end" => Some(Page(-ALL_PAGES)),
-            _ => None,
-        };
-    }
-    // Ctrl+Alt is the global hotkeys' (and AltGr typing a character on Windows).
-    if m.alt {
+    let combo = keybinds::combo_of(k)?;
+    let action = kb.action_for(&combo)?;
+    let m = &k.modifiers;
+    let key = k.key.to_ascii_lowercase();
+    // A bare key is a character in a field. An F-key is the exception: nothing types with it, so
+    // like a browser's reload, F5 works from a field too.
+    let bare = !m.control && !m.alt && !m.platform;
+    if bare && typing && !keybinds::is_fkey(&key) {
         return None;
     }
-    Some(match key {
-        k if k == HELP_KEY => List,
-        "m" if !MAC || m.shift => Mute,
-        "q" => Quit,
-        "k" => Palette,
-        "b" => Sidebar,
-        "f" if m.shift => FindLibrary,
-        // `=` is the key `+` is on in most layouts, so Ctrl+= zooms in as in a browser; `+` is a
-        // layout's own plus (or Shift+=) and the keypad's.
-        "=" | "+" => Zoom(1),
-        "-" => Zoom(-1),
-        "0" => ZoomReset,
-        "e" if playing => PlayerView,
-        "f" => Next,
-        "d" => Prev,
-        "s" => Shuffle,
-        "r" => Repeat,
-        "l" if playing => Like,
-        // Shift+. and Shift+, on a US layout; the bare keys too, for layouts that move > and <.
-        ">" | "." => Volume(VOLUME_STEP),
-        "<" | "," => Volume(-VOLUME_STEP),
+    // ← / → seek, ↑ / ↓ step the volume — only while a song plays; with nothing playing the arrows
+    // go back to scrolling the page.
+    if matches!(key.as_str(), "left" | "right" | "up" | "down") && !playing {
+        return None;
+    }
+    match action {
+        Action::NowPlaying | Action::Like if !playing => None,
+        _ => Some(action),
+    }
+}
+
+/// Page Up, Page Down, Home and End scroll the page (not rebindable: they are the page's own keys).
+fn page_of(k: &Keystroke, typing: bool, owned: bool) -> Option<Shortcut> {
+    if owned || typing || k.modifiers.modified() {
+        return None;
+    }
+    Some(match k.key.as_str() {
+        "pageup" => Shortcut::Page(1.),
+        "pagedown" => Shortcut::Page(-1.),
+        "home" => Shortcut::Page(ALL_PAGES),
+        "end" => Shortcut::Page(-ALL_PAGES),
         _ => return None,
     })
 }
@@ -149,6 +155,13 @@ pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription
         if hk.read(cx).recording.is_some() {
             cx.stop_propagation();
             hk.update(cx, |h, cx| h.recorded(&ev.keystroke, cx));
+            return;
+        }
+        // The shortcuts list is recording a new combination: every key is for it.
+        let kb = keybinds::entity(cx);
+        if kb.read(cx).recording.is_some() {
+            cx.stop_propagation();
+            kb.update(cx, |k, cx| k.recorded(&ev.keystroke, cx));
             return;
         }
         let typing = ev.context_stack.iter().any(|c| c.contains("Input"));
@@ -186,7 +199,12 @@ pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription
                 return;
             }
         }
-        let Some(s) = shortcut(&ev.keystroke, typing, owned, playing) else { return };
+        let action = {
+            let kb = kb.read(cx);
+            action_of(&ev.keystroke, typing, owned, playing, &kb)
+        };
+        let s = action.map(Action::shortcut).or_else(|| page_of(&ev.keystroke, typing, owned));
+        let Some(s) = s else { return };
         // The mini player keeps the transport keys; what changes the main window is not its own.
         if super::mini::is(window, cx)
             && matches!(
@@ -214,41 +232,10 @@ pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription
 
 /// The in-app shortcut a stored global combination (`Ctrl+F`) would also be, by its name in the
 /// shortcuts list: a global key takes it before the window sees it.
-pub(super) fn in_app(combo: &str) -> Option<String> {
-    let mut k = Keystroke { modifiers: Default::default(), key: String::new(), key_char: None };
-    for t in combo.split('+').map(str::trim) {
-        match t {
-            "Ctrl" | "Control" => k.modifiers.control = true,
-            "Alt" | "Option" => k.modifiers.alt = true,
-            "Shift" => k.modifiers.shift = true,
-            "Super" | "Cmd" | "Command" => k.modifiers.platform = true,
-            key => k.key = key.to_lowercase(),
-        }
-    }
-    use Shortcut::*;
-    let key = match shortcut(&k, false, false, true)? {
-        PlayPause => "dialogs.shortcuts.play_pause",
-        Next => "dialogs.shortcuts.next_song",
-        Prev => "dialogs.shortcuts.previous_song",
-        Shuffle => "dialogs.shortcuts.shuffle_queue",
-        Repeat => "dialogs.shortcuts.toggle_repeat",
-        Like => "dialogs.shortcuts.like_song",
-        Mute => "dialogs.shortcuts.mute_unmute",
-        Volume(v) if v > 0 => "dialogs.shortcuts.volume_up",
-        Volume(_) => "dialogs.shortcuts.volume_down",
-        Seek(_) | Page(_) => return None,
-        PlayerView => "dialogs.shortcuts.toggle_now_playing",
-        Refresh => "dialogs.shortcuts.refresh_page",
-        Palette => "dialogs.shortcuts.search_anywhere",
-        Quit => "dialogs.shortcuts.quit_app",
-        List => "dialogs.shortcuts.show_this_list",
-        Sidebar => "dialogs.shortcuts.toggle_sidebar",
-        FindLibrary => "sidebar.find",
-        Zoom(by) if by > 0 => "dialogs.shortcuts.zoom_in",
-        Zoom(_) => "dialogs.shortcuts.zoom_out",
-        ZoomReset => "dialogs.shortcuts.reset_zoom",
-    };
-    Some(t(key))
+pub(super) fn in_app(combo: &str, cx: &App) -> Option<String> {
+    let kb = keybinds::entity(cx);
+    let action = kb.read(cx).action_for(combo)?;
+    Some(action.title())
 }
 
 fn run(shell: &mut Shell, s: Shortcut, window: &mut Window, cx: &mut gpui::Context<Shell>) {
@@ -320,7 +307,7 @@ pub(super) fn seek(st: &Arc<AppState>, pb: &Entity<crate::model::Playback>, by: 
 
 thread_local! {
     /// Alive while the list is open: its dialog holds the only strong handle.
-    static LIST: RefCell<Option<WeakEntity<()>>> = const { RefCell::new(None) };
+    static LIST: RefCell<Option<WeakEntity<ShortcutList>>> = const { RefCell::new(None) };
 }
 
 /// Ctrl+H: open the list, or shut it when it is the dialog showing.
@@ -334,99 +321,161 @@ fn toggle_list(window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn open_list(window: &mut Window, cx: &mut App) {
-    let alive = cx.new(|_| ());
-    LIST.with_borrow_mut(|l| *l = Some(alive.downgrade()));
+    let view = cx.new(list_view);
+    LIST.with_borrow_mut(|l| *l = Some(view.downgrade()));
     window.open_dialog(cx, move |dialog, window, cx| {
-        let _ = &alive;
-        let muted = cx.theme().muted_foreground;
         super::widgets::dialog(dialog, window, cx)
             .title(t("dialogs.shortcuts.title"))
             .w(px(672.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(tf("dialogs.shortcuts.reopen_hint", &[("key", &help_combo())])),
-                    )
-                    .child(
-                        // Two columns side by side, as the web's `sm:columns-2` lays them out.
-                        div()
-                            .flex()
-                            .gap_x_10()
-                            .child(group(
-                                t("dialogs.shortcuts.group_playback"),
-                                playback_rows(),
-                                cx,
-                            ))
-                            .child(group(t("dialogs.shortcuts.group_general"), general_rows(), cx)),
-                    ),
-            )
+            .child(view.clone())
     });
 }
 
-fn playback_rows() -> Vec<(String, String)> {
-    let secs = SEEK_SECS.to_string();
-    vec![
-        (t("dialogs.shortcuts.play_pause"), "Space / ;".into()),
-        (t("dialogs.shortcuts.next_song"), format!("{MOD}F")),
-        (t("dialogs.shortcuts.previous_song"), format!("{MOD}D")),
-        (tf("player.skip_back", &[("seconds", &secs)]), "←".into()),
-        (tf("player.skip_forward", &[("seconds", &secs)]), "→".into()),
-        (t("dialogs.shortcuts.shuffle_queue"), format!("{MOD}S")),
-        (t("dialogs.shortcuts.toggle_repeat"), format!("{MOD}R")),
-        (t("dialogs.shortcuts.like_song"), format!("{MOD}L")),
-        (t("dialogs.shortcuts.mute_unmute"), MUTE_COMBO.into()),
-        (t("dialogs.shortcuts.volume_up"), format!("↑ / {MOD}>")),
-        (t("dialogs.shortcuts.volume_down"), format!("↓ / {MOD}<")),
-    ]
+/// The shortcuts list, and the place they are edited: click a row's keys, press the combo you
+/// want, done. It documents the zoom keys too (they are bound here and handled by this module) —
+/// from the outside they are the same feature, and a list that only covers half is worse than none.
+struct ShortcutList {
+    _subs: Vec<Subscription>,
 }
 
-fn general_rows() -> Vec<(String, String)> {
-    vec![
-        (t("dialogs.shortcuts.refresh_page"), "F5".into()),
-        (t("dialogs.shortcuts.zoom_in"), format!("{MOD}+")),
-        (t("dialogs.shortcuts.zoom_out"), format!("{MOD}-")),
-        (t("dialogs.shortcuts.reset_zoom"), format!("{MOD}0")),
-        (t("dialogs.shortcuts.search_anywhere"), format!("{MOD}K")),
-        (t("dialogs.shortcuts.toggle_now_playing"), format!("{MOD}E")),
-        (t("dialogs.shortcuts.toggle_sidebar"), format!("{MOD}B")),
-        (t("sidebar.find"), format!("{MOD}{SHIFT}F")),
-        (t("dialogs.shortcuts.quit_app"), format!("{MOD}Q")),
-        (t("dialogs.shortcuts.show_this_list"), help_combo()),
-    ]
+fn list_view(cx: &mut Context<ShortcutList>) -> ShortcutList {
+    let kb = keybinds::entity(cx);
+    let subs = vec![
+        cx.observe(&kb, |_, _, cx| cx.notify()),
+        // Closing the list (or unmounting) abandons a recording rather than leaving it armed.
+        cx.on_release(|_, cx| keybinds::entity(cx).update(cx, |k, cx| k.stop_recording(cx))),
+    ];
+    ShortcutList { _subs: subs }
 }
 
-fn group(title: String, rows: Vec<(String, String)>, cx: &App) -> AnyElement {
+impl Render for ShortcutList {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kb = keybinds::entity(cx);
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().muted;
+        let any_changed = Action::ALL.into_iter().any(|a| !kb.read(cx).is_default(a));
+        let key = kb.read(cx).label(Action::ShowList);
+        let playback =
+            Action::ALL.into_iter().filter(|a| a.group() == Group::Playback).collect::<Vec<_>>();
+        let general =
+            Action::ALL.into_iter().filter(|a| a.group() == Group::General).collect::<Vec<_>>();
+        let reset_all = kb.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(tf("dialogs.shortcuts.reopen_hint", &[("key", &key)])),
+            )
+            .child(div().text_xs().text_color(muted).child(t("dialogs.shortcuts.edit_hint")))
+            .child(
+                // Two columns side by side, as the web's `sm:columns-2` lays them out.
+                div()
+                    .flex()
+                    .gap_x_10()
+                    .child(group(t("dialogs.shortcuts.group_playback"), playback, &kb, cx))
+                    .child(group(t("dialogs.shortcuts.group_general"), general, &kb, cx)),
+            )
+            .when(any_changed, |d| {
+                d.child(
+                    div().flex().justify_end().child(
+                        div()
+                            .id("shortcuts-reset-all")
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |_, _, cx| {
+                                reset_all.update(cx, |k, cx| k.reset_all(cx));
+                            })
+                            .child(t("dialogs.shortcuts.reset_all")),
+                    ),
+                )
+            })
+    }
+}
+
+fn group(
+    title: String,
+    actions: Vec<Action>,
+    kb: &Entity<keybinds::Keybinds>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
-    let (muted, border, mono) =
-        (theme.muted_foreground, theme.border, theme.mono_font_family.clone());
-    let last = rows.len().saturating_sub(1);
+    let (muted, border, mono, accent, hover) = (
+        theme.muted_foreground,
+        theme.border,
+        theme.mono_font_family.clone(),
+        theme.primary,
+        theme.muted,
+    );
+    let last = actions.len().saturating_sub(1);
+    let k = kb.read(cx);
     div()
         .flex_1()
         .min_w_0()
         .mb_6()
         .child(div().mb_2().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
-        .children(rows.into_iter().enumerate().map(|(i, (what, keys))| {
+        .children(actions.into_iter().enumerate().map(|(i, a)| {
+            let recording = k.recording == Some(a);
+            let changed = !k.is_default(a);
+            let label = if recording { t("dialogs.shortcuts.recording") } else { k.label(a) };
+            let colour = if recording { accent } else { muted };
+            let (pick, reset) = (kb.clone(), kb.clone());
             div()
                 .flex()
                 .items_center()
                 .gap_4()
                 .py_2()
                 .when(i < last, |d| d.border_b_1().border_color(border))
-                .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(what))
+                .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(a.title()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(keys),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("kb-{}", a.id())))
+                                .cursor_pointer()
+                                .rounded_md()
+                                .px_1()
+                                .py_0p5()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colour)
+                                .hover(move |s| s.bg(hover.opacity(0.6)))
+                                .on_click(move |_, _, cx| {
+                                    pick.update(cx, |k, cx| k.record(a, cx));
+                                })
+                                .child(label),
+                        )
+                        .when(changed && !recording, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("kb-reset-{}", a.id())))
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .px_1()
+                                    .py_0p5()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .hover(move |s| s.bg(hover.opacity(0.6)))
+                                    .on_click(move |_, _, cx| {
+                                        reset.update(cx, |k, cx| k.reset(a, cx));
+                                    })
+                                    .child(t("dialogs.shortcuts.reset_action")),
+                            )
+                        }),
                 )
         }))
         .into_any_element()
@@ -442,6 +491,8 @@ pub(super) fn settings_chip() -> impl IntoElement {
         let theme = cx.theme();
         let (fg, muted, wash) = (theme.foreground, theme.muted_foreground, theme.muted);
         let colour = motion::mix(muted, fg, h.t);
+        // The combo the row shows now: a list that was rebound opens on what it answers to.
+        let key = keybinds::entity(cx).read(cx).label(Action::ShowList);
         let chip = div()
             .id("shortcuts-hint")
             .flex()
@@ -465,7 +516,7 @@ pub(super) fn settings_chip() -> impl IntoElement {
                         div()
                             .font_family(theme.mono_font_family.clone())
                             .font_weight(FontWeight::MEDIUM)
-                            .child(help_combo()),
+                            .child(key),
                     )
                     .child(after.clone()),
             )
@@ -517,77 +568,90 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::Shortcut::*;
+    use super::keybinds::{Action as A, Keybinds};
     use super::*;
 
     fn key(s: &str) -> Keystroke {
-        // `parse` takes a 'static str; a test can spare a few bytes.
-        Keystroke::parse(Box::leak(s.to_owned().into_boxed_str())).unwrap()
+        Keystroke::parse_with_os(s, gpui::OperatingSystem::Mac).unwrap()
     }
+    const MAC: bool = cfg!(target_os = "macos");
     const M: &str = if MAC { "cmd" } else { "ctrl" };
+
+    /// What the default bindings give the keystroke in this context.
+    fn fires(k: &Keystroke, typing: bool, owned: bool, playing: bool) -> Option<A> {
+        action_of(k, typing, owned, playing, &Keybinds::default())
+    }
 
     #[test]
     fn plain_keys_stay_out_of_fields_and_owned_keys() {
-        assert_eq!(shortcut(&key("space"), false, false, false), Some(PlayPause));
-        assert_eq!(shortcut(&key(";"), false, false, true), Some(PlayPause));
-        assert_eq!(shortcut(&key("space"), true, false, true), None);
-        assert_eq!(shortcut(&key("left"), false, true, true), None);
-        assert_eq!(shortcut(&key("shift-space"), false, false, true), None);
-        assert_eq!(shortcut(&key("alt-left"), false, false, true), None);
+        assert_eq!(fires(&key("space"), false, false, false), Some(A::PlayPause));
+        assert_eq!(fires(&key(";"), false, false, true), Some(A::PlayPause));
+        assert_eq!(fires(&key("space"), true, false, true), None);
+        assert_eq!(fires(&key("left"), false, true, true), None);
+        assert_eq!(fires(&key("shift-space"), false, false, true), None);
+        assert_eq!(fires(&key("alt-left"), false, false, true), None);
     }
 
     #[test]
     fn arrows_need_a_song() {
-        assert_eq!(shortcut(&key("right"), false, false, true), Some(Seek(SEEK_SECS)));
-        assert_eq!(shortcut(&key("down"), false, false, true), Some(Volume(-VOLUME_STEP)));
-        assert_eq!(shortcut(&key("up"), false, false, false), None);
+        assert_eq!(fires(&key("right"), false, false, true), Some(A::SeekForward));
+        assert_eq!(fires(&key("down"), false, false, true), Some(A::VolumeDown));
+        assert_eq!(fires(&key("up"), false, false, false), None);
     }
 
     #[test]
     fn page_keys_scroll_outside_fields() {
-        assert_eq!(shortcut(&key("pagedown"), false, false, false), Some(Page(-1.)));
-        assert_eq!(shortcut(&key("home"), false, false, true), Some(Page(ALL_PAGES)));
-        assert_eq!(shortcut(&key("pageup"), true, false, true), None);
-        assert_eq!(shortcut(&key("end"), false, true, true), None);
+        assert_eq!(page_of(&key("pagedown"), false, false), Some(Shortcut::Page(-1.)));
+        assert_eq!(page_of(&key("home"), false, false), Some(Shortcut::Page(ALL_PAGES)));
+        assert_eq!(page_of(&key("pageup"), true, false), None);
+        assert_eq!(page_of(&key("end"), false, true), None);
     }
 
     #[test]
     fn modified_keys_work_from_a_field() {
-        assert_eq!(shortcut(&key(&format!("{M}-f")), true, false, false), Some(Next));
-        assert_eq!(shortcut(&key(&format!("{M}-shift-.")), true, false, false), Some(Volume(5)));
-        assert_eq!(shortcut(&key(&format!("{M}-{HELP_KEY}")), false, false, false), Some(List));
-        assert_eq!(shortcut(&key(&format!("{M}-e")), false, false, false), None);
-        assert_eq!(shortcut(&key(&format!("{M}-alt-m")), false, false, true), None);
-        assert_eq!(shortcut(&key("f5"), true, false, false), Some(Refresh));
-        assert_eq!(shortcut(&key(&format!("{M}-k")), true, false, false), Some(Palette));
-        assert_eq!(shortcut(&key(&format!("{M}-b")), false, false, false), Some(Sidebar));
-        assert_eq!(shortcut(&key(&format!("{M}-shift-f")), true, false, true), Some(FindLibrary));
-        assert_eq!(shortcut(&key(&format!("{M}-f")), false, false, true), Some(Next));
+        assert_eq!(fires(&key(&format!("{M}-f")), true, false, false), Some(A::Next));
+        assert_eq!(fires(&key(&format!("{M}-shift-.")), true, false, false), Some(A::VolumeUp));
+        let help = if MAC { "/" } else { "h" };
+        assert_eq!(fires(&key(&format!("{M}-{help}")), false, false, false), Some(A::ShowList));
+        assert_eq!(fires(&key(&format!("{M}-e")), false, false, false), None);
+        assert_eq!(fires(&key(&format!("{M}-e")), false, false, true), Some(A::NowPlaying));
+        assert_eq!(fires(&key(&format!("{M}-alt-m")), false, false, true), None);
+        assert_eq!(fires(&key("f5"), true, false, false), Some(A::Refresh));
+        assert_eq!(fires(&key(&format!("{M}-k")), true, false, false), Some(A::Search));
+        assert_eq!(fires(&key(&format!("{M}-b")), false, false, false), Some(A::Sidebar));
+        assert_eq!(fires(&key(&format!("{M}-shift-f")), true, false, true), Some(A::FindLibrary));
+        assert_eq!(fires(&key(&format!("{M}-f")), false, false, true), Some(A::Next));
     }
 
     #[test]
     fn a_global_combination_names_the_app_shortcut_it_shadows() {
+        let kb = Keybinds::default();
         let cmd = if MAC { "Super" } else { "Ctrl" };
-        assert_eq!(in_app(&format!("{cmd}+F")), Some(t("dialogs.shortcuts.next_song")));
-        assert_eq!(in_app("Ctrl+Alt+Space"), None);
-        assert_eq!(in_app(&format!("{cmd}+0")), Some(t("dialogs.shortcuts.reset_zoom")));
-        assert_eq!(in_app("F5"), Some(t("dialogs.shortcuts.refresh_page")));
+        assert_eq!(kb.action_for(&format!("{cmd}+F")), Some(A::Next));
+        assert_eq!(kb.action_for("Ctrl+Alt+Space"), None);
+        assert_eq!(kb.action_for(&format!("{cmd}+0")), Some(A::ZoomReset));
+        assert_eq!(kb.action_for("F5"), Some(A::Refresh));
     }
 
     #[test]
     fn mute_takes_shift_on_mac_only() {
-        let bare = shortcut(&key(&format!("{M}-m")), false, false, true);
-        assert_eq!(bare, if MAC { None } else { Some(Mute) });
-        assert_eq!(shortcut(&key(&format!("{M}-shift-m")), false, false, true), Some(Mute));
+        let bare = fires(&key(&format!("{M}-m")), false, false, true);
+        let shifted = fires(&key(&format!("{M}-shift-m")), false, false, true);
+        if MAC {
+            assert_eq!(bare, None);
+            assert_eq!(shifted, Some(A::Mute));
+        } else {
+            assert_eq!(bare, Some(A::Mute));
+        }
     }
 
     #[test]
     fn zoom_keys_work_from_a_field_too() {
-        assert_eq!(shortcut(&key(&format!("{M}-=")), true, false, false), Some(Zoom(1)));
-        assert_eq!(shortcut(&key(&format!("{M}-shift-=")), false, false, false), Some(Zoom(1)));
-        assert_eq!(shortcut(&key(&format!("{M}-0")), false, false, false), Some(ZoomReset));
+        assert_eq!(fires(&key(&format!("{M}-=")), true, false, false), Some(A::ZoomIn));
+        assert_eq!(fires(&key(&format!("{M}-shift-=")), false, false, false), Some(A::ZoomIn));
+        assert_eq!(fires(&key(&format!("{M}-0")), false, false, false), Some(A::ZoomReset));
         let mut minus = key(&format!("{M}-a"));
         minus.key = "-".into();
-        assert_eq!(shortcut(&minus, true, false, false), Some(Zoom(-1)));
+        assert_eq!(fires(&minus, true, false, false), Some(A::ZoomOut));
     }
 }

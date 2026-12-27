@@ -163,6 +163,7 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
         Some("settings.sections.system"),
         &[
             ("settings.general.close_to_tray", Some("settings.general.close_to_tray_hint"), None),
+            ("settings.general.hide_tray", Some("settings.general.hide_tray_hint"), None),
             ("settings.general.play_on_start", Some("settings.general.play_on_start_hint"), None),
             (
                 "settings.general.track_notifications",
@@ -562,6 +563,9 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
 const NOT_ON_MAC: [&str; 2] =
     ["settings.general.close_to_tray", "settings.general.system_titlebar"];
 
+/// Rows General offers only on macOS.
+const ONLY_ON_MAC: [&str; 1] = ["settings.general.hide_tray"];
+
 fn entries() -> impl Iterator<Item = Entry> {
     TABLE
         .iter()
@@ -581,6 +585,8 @@ fn entries() -> impl Iterator<Item = Entry> {
         // Nor a close-to-tray or frame choice on macOS (✕ closes into the Dock, the traffic
         // lights are the frame).
         .filter(|e| !cfg!(target_os = "macos") || !NOT_ON_MAC.contains(&e.title))
+        // And the menu bar icon row only where there is a menu bar icon to hide.
+        .filter(|e| cfg!(target_os = "macos") || !ONLY_ON_MAC.contains(&e.title))
         // Karaoke's processor row only where there is a graphics card path to pick.
         .filter(|e| {
             e.title != "karaoke.settings.device"
@@ -830,8 +836,9 @@ mod tests {
         // `Row::new("…")` with a literal key; the rows built from a name are listed by hand above.
         for part in src.split("Row::new(\"").skip(1) {
             let key = part.split('"').next().unwrap();
-            // Rows built everywhere but macOS, which `entries` leaves out there to match.
+            // Rows built everywhere but macOS (or only there), which `entries` leaves out to match.
             if cfg!(target_os = "macos") && NOT_ON_MAC.contains(&key)
+                || !cfg!(target_os = "macos") && ONLY_ON_MAC.contains(&key)
                 || key == "karaoke.settings.device"
                     && !limusic_core::karaoke_ctl::DevicePref::gpu_supported()
             {
