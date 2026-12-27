@@ -1,0 +1,77 @@
+# Free macOS CI for Limusic (Codemagic: 500 min/month on a Mac mini M2, personal account).
+#
+# Builds the native app (2.x) the way .github/workflows/native-macos.yml does: libmpv from
+# Homebrew, Homebrew's libavfilter rebuilt with rubberband, the sign-in helper, the app, and the
+# bundle (dylibs inside, ad-hoc signed) that native/packaging/macos/bundle.sh makes. The .dmg is
+# kept as an artifact; nothing is published anywhere.
+
+workflows:
+  macos-app:
+    name: Limusic macOS app (native)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+
+    environment:
+      # Pinned: the macOS version is whatever the chosen Xcode ships on (16.4 -> macOS 15.5). On the
+      # default (latest, macOS 27) `brew install mpv` pours bottles built for macOS 27, so the
+      # bundled dylibs carry `minos 27.x` and dyld refuses them on any Mac still on macOS 26 or
+      # older. The same floor native-macos.yml pins with its macos-15 runner.
+      xcode: 16.4
+      vars:
+        LIBRARY_PATH: /opt/homebrew/lib
+
+    scripts:
+      - name: Toolchain
+        script: |
+          set -euo pipefail
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install mpv dylibbundler pkgconf
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          rustc --version
+
+      # FFmpeg's libavfilter with rubberband (Reverb alongside Speed or Pitch, #944): Homebrew's
+      # ffmpeg has no `rubberband` filter. ~10 min, so first.
+      - name: libavfilter with rubberband
+        script: |
+          set -euo pipefail
+          native/packaging/macos/lavfilter.sh "$HOME/ffmpeg-lavfilter"
+
+      # The community player-cipher registry, baked into the binary so a first run behind a network
+      # that blocks raw.githubusercontent.com still has a table. Never fatal.
+      - name: Player-cipher registry
+        script: |
+          set -euo pipefail
+          ./scripts/bake-cipher.sh
+
+      - name: Test the native app
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          cd native
+          cargo test --release
+
+      - name: Build the sign-in helper
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          cargo build --release -p limusic-login
+
+      - name: Build the native app
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          cd native
+          cargo build --release
+
+      # dylibbundler asks on stdin when it cannot find a library and spins on EOF. Writes
+      # macos/Limusic-Native.dmg and macos/Limusic-Native.app.tar.gz.
+      - name: Bundle Limusic.app
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          native/packaging/macos/bundle.sh target/release macos
+
+    artifacts:
+      - macos/*.dmg
+      - macos/*.app.tar.gz
