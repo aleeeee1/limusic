@@ -41,6 +41,39 @@ dylibbundler -cd -of -b \
   -s "$BREW/lib" < /dev/null
 echo "bundled $(ls "$APP/Contents/Frameworks" | wc -l | tr -d ' ') libraries"
 
+# dylibbundler only follows libraries whose file name ends in .dylib. Homebrew's VapourSynth bridge
+# (libvapoursynth-script -> Python.framework/Versions/3.13/Python) imports a framework binary
+# without that suffix, which would still point into Homebrew and dyld would refuse it on a Mac
+# without this runner's kegs. Follow those strays into Frameworks too, closure included.
+strays() {
+  find "$APP" -type f -print0 | while IFS= read -r -d '' f; do
+    otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' \
+      | grep -v -E '^(@executable_path/|@loader_path/|@rpath/|/System/Library/|/usr/lib/)' \
+      | while read -r dep; do
+          printf '%s\t%s\n' "${f#"$APP"/}" "$dep"
+        done || true
+  done
+}
+TAB="$(printf '\t')"
+for _ in 1 2 3 4 5; do
+  strays > "$work/strays"
+  [ -s "$work/strays" ] || break
+  while IFS="$TAB" read -r rel dep; do
+    [ -f "$dep" ] || { echo "::error::${rel} imports ${dep}, which does not exist"; exit 1; }
+    name="$(basename "$dep")"
+    case "$dep" in
+      */Python.framework/*/Python) name="libpython$(basename "$(dirname "$dep")").dylib" ;;
+    esac
+    copy="$APP/Contents/Frameworks/$name"
+    if [ ! -f "$copy" ]; then
+      cp "$dep" "$copy"
+      chmod u+w "$copy"
+      install_name_tool -id "@executable_path/../Frameworks/$name" "$copy"
+    fi
+    install_name_tool -change "$dep" "@executable_path/../Frameworks/$name" "$APP/$rel"
+  done < "$work/strays"
+done
+
 # #944: the libavfilter that loads must be the rebuilt one, with every filter Reverb uses.
 set -- "$APP"/Contents/Frameworks/libavfilter.[0-9]*.dylib
 [ "$#" = 1 ] || { echo "::error::expected one bundled libavfilter, found $#: $*"; exit 1; }
